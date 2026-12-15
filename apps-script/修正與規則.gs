@@ -143,7 +143,7 @@ updateAllTradingData = function () {
   PF_fixBenchmarkAlpha_();
   PF_clearMonthlyStats_();
   PF_styleRealized_();
-  PF_exportSafely_();
+  // 不在這裡匯出：每日排程跑完這段會接著重算，重算後才推，一天只推一次
 };
 
 updateAllFuturesData = function () {
