@@ -13,7 +13,7 @@
  *   7. 戶頭餘額納入沒有股票代號的股利紀錄列（申購款、退手續費、折讓）
  *   8. 移除已實現損益 M:O 的重複月統計，月度數字以月度績效為準
  *   9. 分頁名稱對照見 PF_TAB
- *  10. 總覽（隱藏）只寫儀表板要讀的數字：資產、績效、期貨、交易品質；儀表板分頁用公式讀這些列的 A 欄名稱，改名前先確認儀表板
+ *  10. 總覽（隱藏）只寫網站匯出要讀的數字：資產、績效、期貨、交易品質；匯出用 A 欄名稱找數字，改名前先改 PF_buildSnapshot_
  *  11. 進場類型、出場類型、市場狀態由價格規則自動判定；你的判斷填在回測明細的「自評進場／自評出場」，
  *      分析頁右側列出規則與自評的一致率和不一致的部位
  *  12. 股票名稱改查 Config 標的主檔（E:F），不再每列連 Yahoo；在交易紀錄／股利紀錄 B 欄輸入代號，
@@ -719,7 +719,7 @@ function PF_writeOverview_(a, result) {
   sheet.getRange(1, 1, 60, 11).setFontFamily('Arial').setFontSize(10);
   sheet.getRange('A1').setValue('總覽').setFontSize(14).setFontWeight('bold');
   sheet.getRange('A2')
-    .setValue('績效資料截至 ' + (p.asOf || '—') + '｜這頁只供儀表板讀取｜重算於 ' + PA_nowText_())
+    .setValue('績效資料截至 ' + (p.asOf || '—') + '｜這頁供網站匯出讀取（持倉與策略 V2 也讀 B5）｜重算於 ' + PA_nowText_())
     .setFontColor('#5f6368');
 
   PF_writeOverviewBlock_(sheet, 4, ['資產', '數值', '說明'], PF_assetRows_(p));
@@ -976,12 +976,11 @@ function PF_symbolRanges_() {
     [PA_LEGACY_SHEET.DIVIDENDS, 'B2:B'],
     [PF_TAB.UNREALIZED, 'A5:A' + PF_UNREALIZED_LAST_ROW],
     ['Rules', 'A2:A'],
-    [PA_SHEET.CONFIG, 'E2:E'],
-    ['Strategy_Log', 'C2:C']
+    [PA_SHEET.CONFIG, 'E2:E']
   ];
 }
 
-/** 只改格式不改值；另外把 Strategy_Log 已經掉了 0 的代號（50、9816）改回 0050、009816。 */
+/** 只改格式不改值。 */
 function PF_setSymbolColumnsText_() {
   var ss = PA_ss_();
   var done = 0;
@@ -991,30 +990,7 @@ function PF_setSymbolColumnsText_() {
     sheet.getRange(x[1]).setNumberFormat('@');
     done++;
   });
-  return done + ' 個欄位；Strategy_Log 修復 ' + PF_repairStrategyLog_() + ' 格';
-}
-
-/** 以標的主檔比對數值相同的代號，只有唯一對應時才改。 */
-function PF_repairStrategyLog_() {
-  var sheet = PA_ss_().getSheetByName('Strategy_Log');
-  if (!sheet || sheet.getLastRow() < 2) return 0;
-  var byNumber = {};
-  Object.keys(PA_readSymbolMaster_()).forEach(function (s) {
-    if (!/^\d+$/.test(s)) return;
-    var k = String(Number(s));
-    byNumber[k] = byNumber.hasOwnProperty(k) ? null : s;   // null：兩個以上對應，不猜
-  });
-  var range = sheet.getRange(2, 3, sheet.getLastRow() - 1, 1);
-  var fixed = 0;
-  var out = range.getValues().map(function (r) {
-    var v = r[0];
-    if (typeof v !== 'number') return [v];
-    var s = byNumber[String(v)];
-    if (s && s !== String(v)) fixed++;
-    return [s || String(v)];
-  });
-  range.setNumberFormat('@').setValues(out);
-  return fixed;
+  return done + ' 個欄位';
 }
 
 /* ---------------- 持倉與策略：現價 ---------------- */
@@ -1535,7 +1511,7 @@ function PF_exportMonthly_(tz) {
   return { fields: fields, rows: rows };
 }
 
-/** 最近平倉的部位，標示方式同儀表板：期貨寫「TMF 多單」，股票寫代號＋名稱。 */
+/** 最近平倉的部位：期貨寫「TMF 多單」，股票寫代號＋名稱。 */
 function PF_exportRecent_(tz) {
   var sheet = PA_ss_().getSheetByName(PA_SHEET.EPISODES);
   if (!sheet || sheet.getLastRow() < 2) return [];
