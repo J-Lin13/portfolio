@@ -1296,30 +1296,44 @@ function PF_rememberAnalytics_(a) {
   }
 }
 
-/** 給自動流程用：沒設定 GitHub 時直接略過，失敗只寫 Log，不影響重算。 */
+var PF_skipAutoExport_ = false;
+
+function PF_hasAnalytics_() {
+  return !!PropertiesService.getDocumentProperties().getProperty(PF_EXPORT.PROP_ANALYTICS);
+}
+
+/**
+ * 給自動流程用：沒設定 GitHub 時直接略過，失敗只寫 Log，不影響重算。
+ * 還沒重算過（沒有績效暫存）時也略過，避免推出績效全空的資料。
+ */
 function PF_exportSafely_() {
   try {
-    if (!PF_ghConfig_()) return;
+    if (PF_skipAutoExport_ || !PF_ghConfig_()) return;
+    if (!PF_hasAnalytics_()) {
+      PA_logLater_('Export', 'INFO', '還沒有績效資料，等下次重算後再匯出', '');
+      return;
+    }
     PF_exportSnapshot_(false);
   } catch (e) {
     PA_logLater_('Export', 'WARN', '總覽匯出失敗', e.message);
   }
 }
 
-/** 選單：不管內容有沒有變都推一次。 */
+/** 選單：不管內容有沒有變都推一次；還沒有績效資料時先重算一次。 */
 function PF_exportNow() {
   if (!PF_ghConfig_()) {
     PA_toast_('還沒設定 GitHub：先執行「設定 GitHub 匯出」', '匯出總覽');
     return;
   }
-  try {
-    var r = PF_exportSnapshot_(true);
-    PA_toast_(r, '匯出總覽');
-  } catch (e) {
-    PA_toast_('失敗：' + e.message, '匯出總覽');
-  } finally {
-    PA_flushLog_();
-  }
+  var msg = PA_withLock_('Export', function () {
+    if (!PF_hasAnalytics_()) {
+      PA_toast_('第一次匯出：先重新計算分析，約需 1 分鐘', '匯出總覽');
+      PF_skipAutoExport_ = true;
+      try { PA_rebuild_(); } finally { PF_skipAutoExport_ = false; }
+    }
+    return PF_exportSnapshot_(true);
+  });
+  if (msg) PA_toast_(msg, '匯出總覽');
 }
 
 function PF_exportSnapshot_(force) {
@@ -1344,10 +1358,12 @@ function PF_buildSnapshot_() {
   var dd = p.drawdown || {};
   var q = a.quality || {};
   var overview = PF_readOverview_();
+  var nav = PF_exportNav_(tz);
+  var lastNav = nav.rows.length ? nav.rows[nav.rows.length - 1][0] : null;
   return PF_clean_({
     schema: PF_EXPORT.SCHEMA,
     generatedAt: Utilities.formatDate(new Date(), tz, "yyyy-MM-dd'T'HH:mm:ssXXX"),
-    asOf: p.asOf || null,
+    asOf: p.asOf || lastNav,
     currency: 'TWD',
     summary: {
       nav: PF_n_(overview['資產|淨值 NAV']),
@@ -1376,7 +1392,7 @@ function PF_buildSnapshot_() {
     },
     holdings: PF_exportHoldings_(),
     futures: PF_exportFutures_(),
-    nav: PF_exportNav_(tz),
+    nav: nav,
     monthly: PF_exportMonthly_(tz),
     quality: {
       episodes: q.episodes, openEpisodes: q.openEpisodes,
