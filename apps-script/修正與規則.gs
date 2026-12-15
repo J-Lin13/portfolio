@@ -27,6 +27,7 @@
  *  17. 每次重算後把總覽資料匯出成 JSON 推到 GitHub（github.io 總覽頁讀這份），內容沒變就不推。
  *      從選單「設定 GitHub 匯出」填 repo 和 token；token 只存在指令碼屬性，不會寫進試算表。
  *      匯出內容不含入出金備註（對象名稱）與交易備註。
+ *  18. 程式不再改你調過的欄寬（分析、總覽、Config 寫入前記下欄寬，寫完還原）
  *
  * 12～15 第一次安裝後，從選單「投資分析 → 一次性設定」執行一次。
  *
@@ -118,23 +119,62 @@ PA_runPipeline_ = function (raw, settings) {
 };
 
 PA_writeAnalytics_ = function (analytics) {
-  PF_orig_.analytics.apply(null, arguments);
-  try {
-    PF_writeTagReview_(PF_lastEpisodes_ || []);
-  } catch (e) {
-    PA_logLater_('AutoTag', 'WARN', '標籤檢討表寫入失敗', e.message);
-  }
+  var args = arguments;
+  PF_keepColumnWidths_(PA_SHEET.ANALYTICS, function () {
+    PF_orig_.analytics.apply(null, args);
+    try {
+      PF_writeTagReview_(PF_lastEpisodes_ || []);
+    } catch (e) {
+      PA_logLater_('AutoTag', 'WARN', '標籤檢討表寫入失敗', e.message);
+    }
+  });
 };
 
 PA_writeDashboard_ = function (analytics, navRows, result) {
   PF_rememberAnalytics_(analytics);
-  PF_orig_.dashboard(analytics, navRows, result);
-  try {
-    PF_writeOverview_(analytics, result);
-  } catch (e) {
-    PA_logLater_('Rebuild', 'WARN', '總覽排版失敗，先顯示原版內容', e.message);
-  }
+  PF_keepColumnWidths_(PA_SHEET.DASHBOARD, function () {
+    PF_orig_.dashboard(analytics, navRows, result);
+    try {
+      PF_writeOverview_(analytics, result);
+    } catch (e) {
+      PA_logLater_('Rebuild', 'WARN', '總覽排版失敗，先顯示原版內容', e.message);
+    }
+  });
 };
+
+/** 核心建立／補齊 Config 時會設 A、C 欄寬；保留使用者調過的寬度。 */
+var PF_origEnsureConfig_ = PA_ensureConfig_;
+PA_ensureConfig_ = function () {
+  var args = arguments;
+  return PF_keepColumnWidths_(PA_SHEET.CONFIG, function () { return PF_origEnsureConfig_.apply(null, args); });
+};
+
+/**
+ * 執行 fn 前記下分頁每一欄的寬度，執行完把被改掉的欄寬改回來。
+ * 分頁原本不存在（第一次建立）時不還原，用程式預設的寬度。
+ */
+function PF_keepColumnWidths_(name, fn) {
+  var before = PA_ss_().getSheetByName(name);
+  var widths = [];
+  if (before) {
+    for (var c = 1; c <= before.getMaxColumns(); c++) widths.push(before.getColumnWidth(c));
+  }
+  try {
+    return fn();
+  } finally {
+    var sheet = before && PA_ss_().getSheetByName(name);
+    if (sheet) {
+      try {
+        var max = Math.min(widths.length, sheet.getMaxColumns());
+        for (var i = 0; i < max; i++) {
+          if (sheet.getColumnWidth(i + 1) !== widths[i]) sheet.setColumnWidth(i + 1, widths[i]);
+        }
+      } catch (e) {
+        PA_logLater_('Format', 'WARN', name + ' 欄寬還原失敗', e.message);
+      }
+    }
+  }
+}
 
 updateAllTradingData = function () {
   var notes = PF_readNotes_();
@@ -728,8 +768,6 @@ function PF_writeOverview_(a, result) {
   PF_writeOverviewBlock_(sheet, layout.QUALITY_ROW, ['交易品質', '數值', ''], PF_qualityRows_(a));
   sheet.getRange(layout.FUTURES_ROW + 1, 2).setHorizontalAlignment('left');
   sheet.getRange(layout.QUALITY_ROW + 4, 2).setHorizontalAlignment('left');
-  sheet.setColumnWidth(1, 200);
-  sheet.setColumnWidths(2, 2, 120);
   sheet.setHiddenGridlines(true);
 }
 
