@@ -28,6 +28,8 @@
  *      從選單「設定 GitHub 匯出」填 repo 和 token；token 只存在指令碼屬性，不會寫進試算表。
  *      匯出內容不含入出金備註（對象名稱）與交易備註。
  *  18. 程式不再改你調過的欄寬（分析、總覽、Config 寫入前記下欄寬，寫完還原）
+ *  19. 每日排程拆成兩次執行：這次只更新損益表和抓收盤價，重算（和推送網站）交給 15 分鐘內的自動重算。
+ *      原本三件事擠在同一次執行，偶爾超過 Google 的 6 分鐘上限被中斷，當天就沒有重算也沒有推送。
  *
  * 12～15 第一次安裝後，從選單「投資分析 → 一次性設定」執行一次。
  *
@@ -175,6 +177,35 @@ function PF_keepColumnWidths_(name, fn) {
     }
   }
 }
+
+/**
+ * 每日排程（觸發器）：更新損益表、抓收盤價，標記「需要重算」後結束；
+ * PA_dirtyCheck（每 15 分鐘）會在另一次執行重算並推送網站。
+ * 一開始就先標記，這次執行就算被中斷，自動重算也會補上。
+ * 從選單手動執行（沒有觸發事件）時照舊在同一次執行裡重算。
+ */
+PA_dailyUpdate = function (e) {
+  var started = Date.now();
+  var settings = PA_loadSettings_({ asOf: PA_todayKey_() });
+  var weekday = PA_weekday_(settings.asOf);
+  if (e && (weekday === 0 || weekday === 6)) return;
+  PA_withLock_('DailyUpdate', function () {
+    if (e) PA_markDirty_();
+    if (e && settings.refreshLegacy) PA_refreshLegacySheets_();
+    var budget = Math.max(60 * 1000, 4 * 60 * 1000 - (Date.now() - started));
+    var summary = PA_updateMarketData_(settings, { budgetMs: budget });
+    if (summary.remaining > 0) {
+      PA_scheduleContinuation_();
+      PA_logLater_('DailyUpdate', 'INFO', '尚有 ' + summary.remaining + ' 個資料請求，已排程 1 分鐘後續跑', '');
+    }
+    if (e) {
+      PA_markDirty_();
+      PA_logLater_('DailyUpdate', 'INFO', '資料已更新，15 分鐘內自動重算並推送網站', '');
+      return;
+    }
+    PA_rebuild_();
+  }, 60000);
+};
 
 updateAllTradingData = function () {
   var notes = PF_readNotes_();
