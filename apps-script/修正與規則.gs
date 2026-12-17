@@ -277,7 +277,11 @@ PA_syncLegacyCashflows_ = function () {
   return fresh.length;
 };
 
-/** 未實現損益的紅綠色：固定涵蓋到公式最後一列，不隨持股數變動。 */
+/**
+ * 未實現損益的紅綠色：固定涵蓋到公式最後一列，不隨持股數變動。
+ * 漲跌幅條件要先 ISNUMBER：沒有代號的列 G 是空字串，試算表把文字當成比任何數字大，
+ * 不檢查的話「>= 9.5」會成立，空白列整列變紅。
+ */
 setUnrealizedConditionalFormats_ = function (sheet) {
   var rows = PF_UNREALIZED_LAST_ROW - 4;
   var col = function (c) { return sheet.getRange(5, c, rows, 1); };
@@ -285,11 +289,11 @@ setUnrealizedConditionalFormats_ = function (sheet) {
   var pnl = [col(9), col(11), col(12), col(15)];
   var rule = function () { return SpreadsheetApp.newConditionalFormatRule(); };
   sheet.setConditionalFormatRules([
-    rule().whenFormulaSatisfied('=$G5>=9.5').setBackground(PF_STYLE.up).setFontColor('#FFFFFF').setBold(true).setRanges(quote).build(),
-    rule().whenFormulaSatisfied('=$G5<=-9.5').setBackground(PF_STYLE.down).setFontColor('#FFFFFF').setBold(true).setRanges(quote).build(),
-    rule().whenFormulaSatisfied('=AND($G5>0,$G5<9.5)').setFontColor(PF_STYLE.up).setRanges(quote).build(),
+    rule().whenFormulaSatisfied('=AND(ISNUMBER($G5),$G5>=9.5)').setBackground(PF_STYLE.up).setFontColor('#FFFFFF').setBold(true).setRanges(quote).build(),
+    rule().whenFormulaSatisfied('=AND(ISNUMBER($G5),$G5<=-9.5)').setBackground(PF_STYLE.down).setFontColor('#FFFFFF').setBold(true).setRanges(quote).build(),
+    rule().whenFormulaSatisfied('=AND(ISNUMBER($G5),$G5>0,$G5<9.5)').setFontColor(PF_STYLE.up).setRanges(quote).build(),
     rule().whenNumberGreaterThan(0).setFontColor(PF_STYLE.up).setRanges(pnl).build(),
-    rule().whenFormulaSatisfied('=AND($G5<0,$G5>-9.5)').setFontColor(PF_STYLE.down).setRanges(quote).build(),
+    rule().whenFormulaSatisfied('=AND(ISNUMBER($G5),$G5<0,$G5>-9.5)').setFontColor(PF_STYLE.down).setRanges(quote).build(),
     rule().whenNumberLessThan(0).setFontColor(PF_STYLE.down).setRanges(pnl).build()
   ]);
 };
