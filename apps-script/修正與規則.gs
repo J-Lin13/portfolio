@@ -20,6 +20,7 @@
  *      C 欄自動帶出名稱（新代號只查 Yahoo 一次，存進主檔）
  *  13. 代號欄設為純文字，避免 0056 被存成 56
  *  14. 持倉與策略「現價」：GOOGLEFINANCE 抓不到（上櫃）時改用 MarketData_Daily 最新收盤，不用再手動填
+ *      「今日漲跌百分比」同樣做法：抓不到時用 MarketData_Daily 最近兩個收盤算（單位：百分點）
  *  15. 輸入欄改下拉選單：交易紀錄買賣別改成「買進／賣出」（原本的 1／-1 一併換掉，I、J 欄公式同步改寫），
  *      代號從標的主檔選，期貨動作、入出金備註、Rules 分類與出場規則也都有選單。
  *      買賣別要搭配新版「核心.gs」才讀得懂，兩份檔案請一起更新。
@@ -914,7 +915,7 @@ function PF_setupOnce() {
     var steps = [
       ['代號欄設為純文字', PF_setSymbolColumnsText_],
       ['股票名稱改查主檔', PF_migrateNameFormulas_],
-      ['上櫃現價自動帶入', PF_writePriceFormulas_],
+      ['上櫃現價／漲跌幅自動帶入', PF_writePriceFormulas_],
       ['輸入欄改下拉選單', PF_setupInputs_]
     ];
     var report = steps.map(function (step) {
@@ -1076,17 +1077,26 @@ function PF_priceFormula_(row) {
     'ISNUMBER(' + md + '$H$2:$H)),1,FALSE),1,2)))';
 }
 
+/** 今日漲跌百分比（G 欄，百分點）：GOOGLEFINANCE changepct；抓不到時用 MarketData_Daily 最近兩個收盤。 */
+function PF_changeFormula_(row) {
+  var md = PA_SHEET.MARKET + '!';
+  return '=IF($A' + row + '="","",IFERROR(GOOGLEFINANCE("TPE:"&$A' + row + ',"changepct"),' +
+    'IFERROR(LET(c,CHOOSECOLS(SORT(FILTER({' + md + '$A$2:$A,' + md + '$H$2:$H},TO_TEXT(' + md + '$B$2:$B)=TO_TEXT($A' + row + '),' +
+    'ISNUMBER(' + md + '$H$2:$H)),1,FALSE),2),ROUND((INDEX(c,1)/INDEX(c,2)-1)*100,2)),"")))';
+}
+
 function PF_writePriceFormulas_() {
   var sheet = PF_unrealizedSheet_();
   if (!sheet) return '找不到分頁';
   var rows = PF_UNREALIZED_LAST_ROW - 4;
-  var range = sheet.getRange(5, 6, rows, 1);
+  var range = sheet.getRange(5, 6, rows, 2);   // F 現價、G 今日漲跌百分比
   var values = range.getValues();
   var manual = range.getFormulas().filter(function (r, i) { return !r[0] && values[i][0] !== ''; }).length;
   var out = [];
-  for (var i = 0; i < rows; i++) out.push([PF_priceFormula_(5 + i)]);
-  range.setFormulas(out).setNumberFormat(PF_FORMAT.price);
-  return '公式 ' + rows + ' 列（取代手填價格 ' + manual + ' 格）';
+  for (var i = 0; i < rows; i++) out.push([PF_priceFormula_(5 + i), PF_changeFormula_(5 + i)]);
+  range.setFormulas(out);
+  sheet.getRange(5, 6, rows, 1).setNumberFormat(PF_FORMAT.price);
+  return '公式 ' + rows + ' 列（現價＋漲跌幅；取代手填價格 ' + manual + ' 格）';
 }
 
 /* ---------------- 15. 輸入欄下拉選單 ---------------- */
