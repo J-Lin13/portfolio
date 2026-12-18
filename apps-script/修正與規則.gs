@@ -31,6 +31,8 @@
  *  18. 程式不再改你調過的欄寬（分析、總覽、Config 寫入前記下欄寬，寫完還原）
  *  19. 每日排程拆成兩次執行：這次只更新損益表和抓收盤價，重算（和推送網站）交給 15 分鐘內的自動重算。
  *      原本三件事擠在同一次執行，偶爾超過 Google 的 6 分鐘上限被中斷，當天就沒有重算也沒有推送。
+ *  20. 推送網站失敗（例：Google 暫時連不到 GitHub）時記下來，每 15 分鐘的自動檢查會只重推、不重算，
+ *      最多重試 8 次（約 2 小時）；成功或內容沒變就停。連續失敗才需要手動「立即匯出總覽到 GitHub」。
  *
  * 12～15 第一次安裝後，從選單「投資分析 → 一次性設定」執行一次。
  *
@@ -77,7 +79,8 @@ var PF_orig_ = {
   dividendIndex: buildDividendIndex_,
   dashboard: PA_writeDashboard_,
   pipeline: PA_runPipeline_,
-  analytics: PA_writeAnalytics_
+  analytics: PA_writeAnalytics_,
+  dirtyCheck: PA_dirtyCheck
 };
 
 var PF_SELF_FIELDS = ['自評進場', '自評出場'];
@@ -1342,6 +1345,9 @@ var PF_EXPORT = {
   GH_TOKEN: 'PF_GH_TOKEN',
   GH_BRANCH: 'PF_GH_BRANCH',
   GH_PATH: 'PF_GH_PATH',
+  PROP_RETRY: 'PF_EXPORT_RETRY',
+  RETRY_MAX: 8,                    // 失敗後最多自動重試幾次（每 15 分鐘一次）
+  RETRY_GAP_MS: 10 * 60 * 1000,    // 距離上次失敗至少隔這麼久才重試
   RECENT: 10
 };
 
@@ -1374,7 +1380,7 @@ function PF_exportSafely_() {
     }
     PF_exportSnapshot_(false);
   } catch (e) {
-    PA_logLater_('Export', 'WARN', '總覽匯出失敗', e.message);
+    PA_logLater_('Export', 'WARN', '總覽匯出失敗' + (PF_exportRetryState_() ? '，15 分鐘後自動重試' : ''), e.message);
   }
 }
 
@@ -1395,19 +1401,83 @@ function PF_exportNow() {
   if (msg) PA_toast_(msg, '匯出總覽');
 }
 
-function PF_exportSnapshot_(force) {
+function PF_exportSnapshot_(force, isRetry) {
   SpreadsheetApp.flush();
   var snap = PF_buildSnapshot_();
   var body = JSON.stringify(snap);
   var hash = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
     body.replace(/"generatedAt":"[^"]*",/, ''), Utilities.Charset.UTF_8));
   var props = PropertiesService.getDocumentProperties();
-  if (!force && props.getProperty(PF_EXPORT.PROP_HASH) === hash) return '內容沒變，未推送';
-  var where = PF_pushToGitHub_(body, '總覽資料 ' + (snap.asOf || ''));
+  if (!force && props.getProperty(PF_EXPORT.PROP_HASH) === hash) {
+    PF_clearExportRetry_();
+    return '內容沒變，未推送';
+  }
+  var where;
+  try {
+    where = PF_pushToGitHub_(body, '總覽資料 ' + (snap.asOf || ''));
+  } catch (e) {
+    PF_noteExportFailure_(e, isRetry);
+    throw e;
+  }
   props.setProperty(PF_EXPORT.PROP_HASH, hash);
+  PF_clearExportRetry_();
   PA_logLater_('Export', 'INFO', '總覽已推送到 ' + where, Math.round(body.length / 1024) + ' KB');
   return '已推送到 ' + where;
 }
+
+/* ---------------- 20. 推送失敗自動重試 ---------------- */
+
+/** 重試狀態：{ n: 已失敗次數, at: 最後一次失敗的毫秒時間, err: 錯誤訊息 }；沒有待重試時為 null。 */
+function PF_exportRetryState_() {
+  var raw = PropertiesService.getDocumentProperties().getProperty(PF_EXPORT.PROP_RETRY);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+function PF_clearExportRetry_() {
+  PropertiesService.getDocumentProperties().deleteProperty(PF_EXPORT.PROP_RETRY);
+}
+
+/** 重算後或手動推送失敗從 1 起算；自動重試失敗則累加。 */
+function PF_noteExportFailure_(err, isRetry) {
+  var st = isRetry ? PF_exportRetryState_() : null;
+  var next = { n: (st ? st.n : 0) + 1, at: Date.now(), err: String(err && err.message || err).slice(0, 200) };
+  PropertiesService.getDocumentProperties().setProperty(PF_EXPORT.PROP_RETRY, JSON.stringify(next));
+  return next;
+}
+
+/** 由 PA_dirtyCheck 呼叫：有待重試、沒有待重算（重算本身會推送）、間隔夠久才重推一次。 */
+function PF_retryExport_() {
+  var st = PF_exportRetryState_();
+  if (!st || st.n > PF_EXPORT.RETRY_MAX) return;
+  if (Date.now() - st.at < PF_EXPORT.RETRY_GAP_MS) return;
+  var props = PropertiesService.getDocumentProperties();
+  if (props.getProperty(PA_PROP.DIRTY)) return;
+  if (!PF_ghConfig_() || !PF_hasAnalytics_()) { PF_clearExportRetry_(); return; }
+  PA_withLock_('ExportRetry', function () {
+    try {
+      var msg = PF_exportSnapshot_(false, true);
+      PA_logLater_('Export', 'INFO', '重試推送成功（先前失敗 ' + st.n + ' 次）：' + msg, '');
+    } catch (e) {
+      var now = PF_exportRetryState_() || { n: st.n + 1 };
+      if (now.n > PF_EXPORT.RETRY_MAX) {
+        PA_logLater_('Export', 'WARN', '推送連續失敗 ' + now.n + ' 次，停止自動重試；下次重算會再推，或手動「立即匯出總覽到 GitHub」', e.message);
+      } else {
+        PA_logLater_('Export', 'WARN', '重試推送失敗（第 ' + (now.n - 1) + ' 次重試），15 分鐘後再試', e.message);
+      }
+    }
+  }, 1000);
+}
+
+/** 原本的「有編輯就重算」照舊；之後再看要不要補推。 */
+PA_dirtyCheck = function () {
+  PF_orig_.dirtyCheck.apply(this, arguments);
+  try {
+    PF_retryExport_();
+  } catch (e) {
+    console.error(e);
+  }
+};
 
 function PF_buildSnapshot_() {
   var tz = PA_tz_();
