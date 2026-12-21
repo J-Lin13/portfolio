@@ -35,6 +35,8 @@
  *      最多重試 8 次（約 2 小時）；成功或內容沒變就停。連續失敗才需要手動「立即匯出總覽到 GitHub」。
  *  21. 網站多一格「今年以來（YTD）」：以去年最後一個交易日收盤為基準，報酬用 TWR、金額已扣掉入出金，
  *      另附 0050 與加權指數同期報酬
+ *  22. 每日排程漏跑時自動補跑：Google 偶爾不觸發每日排程（例：12/21 整天沒跑）。平日過了排程時間 1.5 小時
+ *      （預設 18:30）還沒抓到當天收盤，每 15 分鐘的自動檢查會自己補跑一次（一天最多 2 次），接著照常重算推送。
  *
  * 12～15 第一次安裝後，從選單「投資分析 → 一次性設定」執行一次。
  *
@@ -200,6 +202,7 @@ PA_dailyUpdate = function (e) {
     if (e && settings.refreshLegacy) PA_refreshLegacySheets_();
     var budget = Math.max(60 * 1000, 4 * 60 * 1000 - (Date.now() - started));
     var summary = PA_updateMarketData_(settings, { budgetMs: budget });
+    PF_noteDailyRan_(settings.asOf);
     if (summary.remaining > 0) {
       PA_scheduleContinuation_();
       PA_logLater_('DailyUpdate', 'INFO', '尚有 ' + summary.remaining + ' 個資料請求，已排程 1 分鐘後續跑', '');
@@ -1471,11 +1474,56 @@ function PF_retryExport_() {
   }, 1000);
 }
 
-/** 原本的「有編輯就重算」照舊；之後再看要不要補推。 */
+/* ---------------- 每日排程漏跑補跑 ---------------- */
+
+var PF_DAILY = { PROP_RAN: 'PF_DAILY_RAN', PROP_CATCHUP: 'PF_DAILY_CATCHUP', GRACE_MIN: 90, MAX_TRIES: 2 };
+
+/** 每日更新抓完收盤後記下日期（排程或手動都算），補跑檢查看這個。 */
+function PF_noteDailyRan_(day) {
+  PropertiesService.getDocumentProperties().setProperty(PF_DAILY.PROP_RAN, day);
+}
+
+/**
+ * 平日過了排程時間 1.5 小時，今天的每日更新還沒跑完 → 補跑一次（一天最多 2 次）。
+ * 補跑和排程一樣：抓資料、標記需要重算，下一次自動檢查重算並推送。
+ * 這次執行已經花超過 1 分鐘（剛重算過）就留給下一次，避免撞到 6 分鐘上限。
+ */
+function PF_catchUpDaily_(startedMs, now) {
+  now = now || new Date();
+  var tz = PA_tz_();
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var weekday = PA_weekday_(today);
+  if (weekday === 0 || weekday === 6) return false;
+  var props = PropertiesService.getDocumentProperties();
+  if (props.getProperty(PF_DAILY.PROP_RAN) === today) return false;
+  if (Date.now() - startedMs > 60 * 1000) return false;
+  var hm = Utilities.formatDate(now, tz, 'HH:mm').split(':');
+  var minutes = Number(hm[0]) * 60 + Number(hm[1]);
+  var settings = PA_loadSettings_({ asOf: today });
+  var hour = Number(settings.dailyHour);
+  if (!isFinite(hour)) hour = 17;
+  if (minutes < hour * 60 + PF_DAILY.GRACE_MIN) return false;
+  var st = String(props.getProperty(PF_DAILY.PROP_CATCHUP) || '').split('|');
+  var tries = st[0] === today ? Number(st[1]) || 0 : 0;
+  if (tries >= PF_DAILY.MAX_TRIES) return false;
+  props.setProperty(PF_DAILY.PROP_CATCHUP, today + '|' + (tries + 1));
+  PA_logLater_('DailyUpdate', 'WARN', '今天的每日排程沒有執行，自動補跑（第 ' + (tries + 1) + ' 次）', '');
+  PA_flushLog_();
+  PA_dailyUpdate({ catchUp: true });
+  return true;
+}
+
+/** 原本的「有編輯就重算」照舊；之後看要不要補推、要不要補跑每日排程。 */
 PA_dirtyCheck = function () {
+  var started = Date.now();
   PF_orig_.dirtyCheck.apply(this, arguments);
   try {
     PF_retryExport_();
+  } catch (e) {
+    console.error(e);
+  }
+  try {
+    PF_catchUpDaily_(started);
   } catch (e) {
     console.error(e);
   }
