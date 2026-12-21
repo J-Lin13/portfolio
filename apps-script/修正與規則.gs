@@ -33,6 +33,8 @@
  *      原本三件事擠在同一次執行，偶爾超過 Google 的 6 分鐘上限被中斷，當天就沒有重算也沒有推送。
  *  20. 推送網站失敗（例：Google 暫時連不到 GitHub）時記下來，每 15 分鐘的自動檢查會只重推、不重算，
  *      最多重試 8 次（約 2 小時）；成功或內容沒變就停。連續失敗才需要手動「立即匯出總覽到 GitHub」。
+ *  21. 網站多一格「今年以來（YTD）」：以去年最後一個交易日收盤為基準，報酬用 TWR、金額已扣掉入出金，
+ *      另附 0050 與加權指數同期報酬
  *
  * 12～15 第一次安裝後，從選單「投資分析 → 一次性設定」執行一次。
  *
@@ -1489,6 +1491,7 @@ function PF_buildSnapshot_() {
   var overview = PF_readOverview_();
   var nav = PF_exportNav_(tz);
   var lastNav = nav.rows.length ? nav.rows[nav.rows.length - 1][0] : null;
+  var ytd = PF_exportYtd_(tz);
   return PF_clean_({
     schema: PF_EXPORT.SCHEMA,
     generatedAt: Utilities.formatDate(new Date(), tz, "yyyy-MM-dd'T'HH:mm:ssXXX"),
@@ -1517,7 +1520,9 @@ function PF_buildSnapshot_() {
       etfReturn: p.etfCumulative, indexReturn: p.indexCumulative,
       excessEtf: p.excessEtf, excessIndex: p.excessIndex,
       maxDrawdown: dd.maxDrawdown, maxDrawdownPeak: dd.peakDate, maxDrawdownTrough: dd.troughDate, recoveryDate: dd.recoveryDate,
-      currentDrawdown: dd.currentDrawdown, currentPeakDate: dd.currentPeakDate
+      currentDrawdown: dd.currentDrawdown, currentPeakDate: dd.currentPeakDate,
+      ytdYear: ytd.year, ytdBaseDate: ytd.baseDate,
+      ytdReturn: ytd.ret, ytdPnl: ytd.pnl, ytdEtf: ytd.etf, ytdIndex: ytd.idx
     },
     holdings: PF_exportHoldings_(),
     futures: PF_exportFutures_(),
@@ -1645,6 +1650,48 @@ function PF_exportNav_(tz) {
     }));
   }).filter(Boolean);
   return { fields: fields, rows: rows };
+}
+
+/**
+ * 今年以來（YTD）：基準是去年最後一個交易日收盤（沒有去年資料就用第一天）。
+ * 報酬用 TWR 指數相除（入出金不算報酬）；金額是今年每日損益加總（Daily P&L 已扣掉入出金）。
+ */
+function PF_exportYtd_(tz) {
+  var none = { year: null, baseDate: null, ret: null, pnl: null, etf: null, idx: null };
+  var sheet = PA_ss_().getSheetByName(PA_SHEET.NAV);
+  if (!sheet || sheet.getLastRow() < 2) return none;
+  var values = sheet.getDataRange().getValues();
+  var head = values.shift();
+  var c = {};
+  ['Date', 'Cumulative Return', '0050 Cumulative Return', 'TAIEX Cumulative Return', 'Daily P&L']
+    .forEach(function (h) { c[h] = PF_headerIndex_(head, h); });
+  var rows = values.map(function (r) {
+    var day = PF_dayKey_(r[c.Date], tz);
+    return day ? { day: day, r: r } : null;
+  }).filter(Boolean);
+  if (!rows.length) return none;
+  var year = rows[rows.length - 1].day.slice(0, 4);
+  var start = year + '-01-01';
+  var first = -1;
+  for (var i = 0; i < rows.length; i++) { if (rows[i].day >= start) { first = i; break; } }
+  if (first < 0) return none;
+  var base = rows[first > 0 ? first - 1 : first], last = rows[rows.length - 1];
+  var rel = function (h) {
+    if (c[h] < 0) return null;
+    var a = PF_n_(base.r[c[h]]), b = PF_n_(last.r[c[h]]);
+    return a === null || b === null ? null : Math.round(((1 + b) / (1 + a) - 1) * 1e6) / 1e6;
+  };
+  var pnl = null;
+  if (c['Daily P&L'] >= 0) {
+    pnl = 0;
+    for (var k = first; k < rows.length; k++) pnl += PF_n_(rows[k].r[c['Daily P&L']]) || 0;
+    pnl = Math.round(pnl);
+  }
+  return {
+    year: year, baseDate: base.day,
+    ret: rel('Cumulative Return'), pnl: pnl,
+    etf: rel('0050 Cumulative Return'), idx: rel('TAIEX Cumulative Return')
+  };
 }
 
 function PF_exportMonthly_(tz) {

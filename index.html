@@ -54,9 +54,9 @@ button[aria-pressed="true"]{border-color:var(--ink);font-weight:600}
 .task dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
 .allclear{color:var(--ink2)}
 /* KPI */
-.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:16px}
-@media (max-width:980px){.kpis{grid-template-columns:repeat(3,1fr)}}
-@media (max-width:560px){.kpis{grid-template-columns:repeat(2,1fr)}}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:16px}
+@media (max-width:980px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:560px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .kpi{background:var(--surface);border:1px solid var(--ring);border-radius:12px;padding:12px 14px}
 .kpi .l{color:var(--ink2);font-size:12.5px}
 .kpi .v{font-size:22px;font-weight:650;margin:2px 0}
@@ -207,16 +207,24 @@ function renderTodo(){
 /* ---------- KPI ---------- */
 function renderKpis(){
   const box=$('#kpis'); box.replaceChildren();
-  const S=DATA.summary, P=DATA.performance;
+  const S=DATA.summary, P=DATA.performance, Y=ytd();
+  const lines=(...xs)=>el('span',{},...xs.map(x=>el('div',{},x)));
   const tiles=[
-    ['淨值 NAV', MASK?'•••':nf0.format(NAV), span('股票 '+money(S.stockValue)+'｜現金 '+money(S.cash))],
+    ['淨值 NAV', MASK?'•••':nf0.format(NAV), lines('股票 '+money(S.stockValue), '現金 '+money(S.availableCash||0)+'（'+pct(S.cashRatio,false,1)+'）')],
     ['本週', span(pct(P.weekReturn),cls(P.weekReturn)), span(money(P.weekPnl,true),cls(P.weekPnl))],
     ['本月', span(pct(P.monthReturn),cls(P.monthReturn)), span(money(P.monthPnl,true),cls(P.monthPnl))],
-    ['累積報酬 TWR', span(pct(P.cumulativeReturn),cls(P.cumulativeReturn)), span('0050 '+pct(P.etfReturn)+'｜差 '+(P.excessEtf==null?'—':pp(P.excessEtf)))],
-    ['目前回撤', span(pct(P.currentDrawdown),cls(P.currentDrawdown)), span('最大 '+pct(P.maxDrawdown)+(P.currentPeakDate?'｜自 '+P.currentPeakDate+' 高點':''))],
-    ['可動用現金', MASK?'•••':nf0.format(S.availableCash||0), span('占 NAV '+pct(S.cashRatio,false,1))],
+    [Y.year+' YTD', span(pct(Y.ret),cls(Y.ret)), lines(Y.pnl==null?'—':span(money(Y.pnl,true),cls(Y.pnl)), '對比 0050 '+pct(Y.etf))],
+    ['累積報酬 TWR', span(pct(P.cumulativeReturn),cls(P.cumulativeReturn)), lines('0050 '+pct(P.etfReturn), P.excessEtf==null?'—':pp(P.excessEtf))],
+    ['目前回撤', span(pct(P.currentDrawdown),cls(P.currentDrawdown)), lines('最大 '+pct(P.maxDrawdown), P.currentPeakDate?'自 '+P.currentPeakDate+' 高點':null)],
   ];
   tiles.forEach(([l,v,d])=>box.append(el('div',{class:'kpi'}, el('div',{class:'l'},l), el('div',{class:'v'},v), el('div',{class:'d'},d))));
+}
+// YTD：以去年最後一個交易日收盤為基準。金額由試算表算（已扣出入金）；% 有欄位用欄位，沒有就用淨值序列算
+function ytd(){
+  const P=DATA.performance, rows=DATA.nav.rows, yr=asOf.slice(0,4);
+  const base=[...rows].reverse().find(x=>x[0]<yr+'-01-01') || rows.find(x=>x[0]>=yr+'-01-01');
+  const last=rows[rows.length-1], f=j=>(1+last[j])/(1+base[j])-1;
+  return { year:yr, ret:P.ytdReturn ?? f(2), etf:P.ytdEtf ?? f(3), idx:P.ytdIndex ?? f(4), pnl:P.ytdPnl ?? null };
 }
 
 /* ---------- SVG helpers ---------- */
@@ -235,6 +243,7 @@ function sliceNav(){
   if(r==='ytd') from=new Date(last.getFullYear(),0,1);
   else if(r){ from=new Date(last); from.setMonth(from.getMonth()-r); }
   let rows = from ? nav.filter(x=>dParse(x[0])>=from) : nav;
+  if(r==='ytd'){ const i=nav.indexOf(rows[0]); if(i>0) rows=[nav[i-1],...rows]; }
   if(rows.length<2) rows=nav.slice(-2);
   // 重設基期：讓所選期間從 0% 起算（TWR 指數相除）
   const b=rows[0]; const rebase=(v,v0)=>(1+v)/(1+v0)-1;
